@@ -114,7 +114,7 @@ The script uses your own credentials, which need to be able to read the bucket's
 - uniform bucket-level access is on;
 - public access prevention is enforced;
 - no IAM binding is public;
-- a deleted document doesn't stay recoverable forever (see [Deleted documents and backups](#deleted-documents-and-backups)). Set `GCS_MAX_RETENTION_DAYS` to the longest your retention policy allows, and the script also fails a bucket that keeps deleted documents longer than that.
+- the bucket's configured policy eventually makes deleted documents eligible for permanent deletion (see [Deleted documents and backups](#deleted-documents-and-backups)). With `GCS_MAX_RETENTION_DAYS` set, it also fails a bucket whose policy keeps deleted documents longer than that before they become eligible. This checks the configuration, not when GCS actually deletes anything.
 
 It then runs the storage driver end to end under a throwaway `storage-check/` prefix: write, read, stream, a `keepExisting` write that leaves the first object, a fetch without credentials that must be refused, and a delete. With versioning on, it also deletes the noncurrent versions of its own test object. Soft delete can still keep that object restorable for its duration.
 
@@ -125,7 +125,9 @@ When the app deletes a file, the driver deletes the live object. This happens wh
 - **Soft delete** keeps any deleted object restorable for its retention duration. New buckets get 7 days unless told otherwise.
 - **Object Versioning** turns a deleted object into a noncurrent version. **Without a lifecycle rule, noncurrent versions are kept forever.** That would quietly undo every deletion and erasure.
 
-So a deleted document stays recoverable for up to the noncurrent-version expiry plus the soft-delete duration. Choose that window from your backup and retention policy, then set the bucket to match it.
+Under the configured policy, a deleted document becomes eligible for permanent deletion after the noncurrent-version expiry plus the soft-delete duration. That's when it becomes _eligible_, not when it's gone. GCS runs lifecycle actions asynchronously, and Google advises against relying on them finishing by any deadline. So this figure describes the configuration, not an erasure date. Choose the policy from your backup and retention needs, then set the bucket to match it.
+
+A lifecycle rule acts only once **all** its conditions hold. `age` counts from when the object was made, so a rule such as `"age": 365, "daysSinceNoncurrentTime": 1` keeps a document made and deleted on the same day for about a year. The check counts each rule by its slowest condition.
 
 Soft delete only:
 
@@ -160,13 +162,13 @@ gcloud storage buckets update gs://BUCKET --lifecycle-file=lifecycle.json
 gcloud storage buckets update gs://BUCKET --versioning
 ```
 
-Then check the result against your limit:
+Then check the configured policy against your limit:
 
 ```bash
 GCS_BUCKET=BUCKET GCS_MAX_RETENTION_DAYS=LIMIT node scripts/check-gcs-bucket.ts
 ```
 
-Cloud SQL backups cover the database only, not the files. If you need to restore files, use versioning with an expiry rule, or soft delete. In both cases a deleted document stays restorable for the window you chose, so state that window in your retention and privacy terms.
+Cloud SQL backups cover the database only, not the files. If you need to restore files, use versioning with an expiry rule, or soft delete. Either way, a deleted document stays restorable at least until the policy makes it eligible for deletion, and possibly for some time after. Don't present the calculated figure to customers as a guaranteed erasure date. What you promise in your retention and privacy terms is a decision for whoever owns those terms. Base it on Google's own commitments for deletion, not on this check.
 
 To run the end-to-end test against the bucket:
 

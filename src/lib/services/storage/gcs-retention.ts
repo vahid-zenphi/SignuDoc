@@ -10,8 +10,13 @@
 //   restorable for its retention duration (7 days on a new bucket unless
 //   set otherwise).
 //
-// So a deleted document can be recovered for up to the noncurrent-version
-// expiry plus the soft-delete duration. Used by scripts/check-gcs-bucket.ts.
+// This module reads the bucket's configured policy. It works out when a
+// deleted document becomes eligible for permanent deletion under that
+// policy: the noncurrent-version expiry plus the soft-delete duration.
+// That is a policy figure, not an erasure date. GCS runs lifecycle actions
+// asynchronously and gives no deadline for them, so a version can outlive
+// the day it became eligible. Nothing here proves when a document is
+// actually gone. Used by scripts/check-gcs-bucket.ts.
 
 const SECONDS_PER_DAY = 24 * 60 * 60;
 
@@ -39,9 +44,13 @@ export type GcsRetentionCheck = {
 
 export type GcsRetention = {
   checks: GcsRetentionCheck[];
-  /** Days a deleted document can still be recovered, or null for never-ending. */
-  maxRecoverableDays: number | null;
-  /** Days a noncurrent version is kept, 0 without versioning, null for forever. */
+  /**
+   * Days after its deletion that the configured policy makes a document
+   * eligible for permanent deletion, or null when the policy never does.
+   * Not a guaranteed erasure date: lifecycle deletion is asynchronous.
+   */
+  policyRetentionDays: number | null;
+  /** Days until a noncurrent version is eligible for deletion, 0 without versioning, null for never. */
   noncurrentDays: number | null;
   softDeleteDays: number;
 };
@@ -124,10 +133,11 @@ function days(value: number): string {
 }
 
 /**
- * Checks the bucket's retention against `maxDays`, the longest Zenphi
- * allows a deleted document to stay recoverable. Without `maxDays`, only a
- * retention with no end at all fails; the actual figures are reported for
- * the operator to compare with the chosen backup retention.
+ * Checks the bucket's configured policy against `maxDays`, the longest the
+ * policy may keep a deleted document before it is eligible for permanent
+ * deletion. Without `maxDays`, only a policy that never deletes fails; the
+ * figures are reported for the operator to compare with the chosen backup
+ * retention. Passing checks the configuration, not actual erasure times.
  */
 export function assessGcsRetention(
   metadata: GcsRetentionMetadata,
@@ -136,7 +146,7 @@ export function assessGcsRetention(
   const versioned = metadata.versioning?.enabled === true;
   const noncurrentDays = versioned ? noncurrentExpiryDays(metadata) : 0;
   const softDays = softDeleteDays(metadata);
-  const maxRecoverableDays =
+  const policyRetentionDays =
     noncurrentDays === null ? null : noncurrentDays + softDays;
   const checks: GcsRetentionCheck[] = [];
 
@@ -146,7 +156,7 @@ export function assessGcsRetention(
           detail:
             noncurrentDays === null
               ? "Object Versioning is on and no lifecycle rule deletes noncurrent versions, so deleted documents are kept forever"
-              : `noncurrent versions are deleted after ${days(noncurrentDays)}`,
+              : `noncurrent versions become eligible for deletion after ${days(noncurrentDays)}`,
           name: "deleted documents do not stay as versions forever",
           passed: noncurrentDays !== null,
         }
@@ -160,26 +170,26 @@ export function assessGcsRetention(
   if (maxDays === undefined) {
     checks.push({
       detail:
-        maxRecoverableDays === null
-          ? "no limit"
-          : `${days(maxRecoverableDays)} (soft delete ${days(softDays)}); set GCS_MAX_RETENTION_DAYS to enforce a limit`,
-      name: "how long a deleted document stays recoverable",
-      passed: maxRecoverableDays !== null,
+        policyRetentionDays === null
+          ? "the policy never deletes them"
+          : `eligible after ${days(policyRetentionDays)} (soft delete ${days(softDays)}); actual deletion is asynchronous. Set GCS_MAX_RETENTION_DAYS to check the policy against a limit`,
+      name: "the policy makes deleted documents eligible for permanent deletion",
+      passed: policyRetentionDays !== null,
     });
   } else {
     checks.push({
       detail:
-        maxRecoverableDays === null
-          ? `no limit, over the ${days(maxDays)} allowed`
-          : `${days(maxRecoverableDays)} (versions ${days(noncurrentDays ?? 0)}, soft delete ${days(softDays)}), at most ${days(maxDays)} allowed`,
-      name: "a deleted document stays recoverable no longer than allowed",
-      passed: maxRecoverableDays !== null && maxRecoverableDays <= maxDays,
+        policyRetentionDays === null
+          ? `the policy never deletes them, over the ${days(maxDays)} allowed`
+          : `eligible after ${days(policyRetentionDays)} (versions ${days(noncurrentDays ?? 0)}, soft delete ${days(softDays)}), at most ${days(maxDays)} allowed by the policy limit; actual deletion is asynchronous`,
+      name: "the configured policy is within GCS_MAX_RETENTION_DAYS",
+      passed: policyRetentionDays !== null && policyRetentionDays <= maxDays,
     });
   }
 
   return {
     checks,
-    maxRecoverableDays,
+    policyRetentionDays,
     noncurrentDays,
     softDeleteDays: softDays,
   };

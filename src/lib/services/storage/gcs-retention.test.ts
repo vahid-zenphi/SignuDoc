@@ -16,7 +16,7 @@ test("without versioning, only soft delete keeps a deleted document", () => {
 
   assert.equal(retention.noncurrentDays, 0);
   assert.equal(retention.softDeleteDays, 7);
-  assert.equal(retention.maxRecoverableDays, 7);
+  assert.equal(retention.policyRetentionDays, 7);
   assert.ok(retention.checks.every((check) => check.passed));
 });
 
@@ -24,7 +24,7 @@ test("versioning without a rule for noncurrent versions keeps deleted documents 
   const retention = assessGcsRetention({ versioning: { enabled: true } });
 
   assert.equal(retention.noncurrentDays, null);
-  assert.equal(retention.maxRecoverableDays, null);
+  assert.equal(retention.policyRetentionDays, null);
   assert.deepEqual(
     retention.checks.map((check) => check.passed),
     [false, false],
@@ -49,7 +49,7 @@ test("versioning with a noncurrent expiry adds it to soft delete", () => {
     40,
   );
 
-  assert.equal(retention.maxRecoverableDays, 37);
+  assert.equal(retention.policyRetentionDays, 37);
   assert.ok(retention.checks.every((check) => check.passed));
 });
 
@@ -86,7 +86,7 @@ test("soft delete alone can exceed the limit", () => {
 test("soft delete turned off counts as none", () => {
   assert.equal(
     assessGcsRetention({ softDeletePolicy: { retentionDurationSeconds: 0 } }, 0)
-      .maxRecoverableDays,
+      .policyRetentionDays,
     0,
   );
 });

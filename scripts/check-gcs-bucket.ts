@@ -10,10 +10,12 @@
 // - uniform bucket-level access is on, so no object can carry its own ACL;
 // - public access prevention is enforced;
 // - no IAM binding grants anything to allUsers or allAuthenticatedUsers;
-// - a deleted document does not stay recoverable forever: with Object
-//   Versioning on, a lifecycle rule must delete noncurrent versions. With
-//   GCS_MAX_RETENTION_DAYS set, noncurrent expiry plus soft delete must fit
-//   within it (see src/lib/services/storage/gcs-retention.ts);
+// - the configured policy eventually makes deleted documents eligible for
+//   permanent deletion: with Object Versioning on, a lifecycle rule must
+//   delete noncurrent versions. With GCS_MAX_RETENTION_DAYS set, the
+//   policy's noncurrent expiry plus soft delete must fit within it. This
+//   checks configuration only: GCS runs lifecycle deletes asynchronously,
+//   with no deadline (see src/lib/services/storage/gcs-retention.ts);
 // - an object written by the driver cannot be fetched without credentials;
 // - the driver's writes, reads, streams, keepExisting and deletes behave.
 //
