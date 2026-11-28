@@ -10,12 +10,17 @@
 // - uniform bucket-level access is on, so no object can carry its own ACL;
 // - public access prevention is enforced;
 // - no IAM binding grants anything to allUsers or allAuthenticatedUsers;
+// - a deleted document does not stay recoverable forever: with Object
+//   Versioning on, a lifecycle rule must delete noncurrent versions. With
+//   GCS_MAX_RETENTION_DAYS set, noncurrent expiry plus soft delete must fit
+//   within it (see src/lib/services/storage/gcs-retention.ts);
 // - an object written by the driver cannot be fetched without credentials;
 // - the driver's writes, reads, streams, keepExisting and deletes behave.
 //
 // Test objects go under storage-check/<random id>/ and are deleted at the
-// end. Nothing else in the bucket is read or changed. Exits non-zero if any
-// check fails.
+// end, noncurrent versions included. Soft delete may keep them restorable
+// for its duration. Nothing else in the bucket is read or changed. Exits
+// non-zero if any check fails.
 
 import { randomUUID } from "node:crypto";
 
@@ -25,6 +30,11 @@ import {
   createGcsStorageService,
   readGcsBucketName,
 } from "../src/lib/services/storage/gcs.ts";
+import {
+  assessGcsRetention,
+  type GcsRetentionMetadata,
+  readMaxRetentionDays,
+} from "../src/lib/services/storage/gcs-retention.ts";
 
 const PUBLIC_MEMBERS = new Set(["allUsers", "allAuthenticatedUsers"]);
 
@@ -41,6 +51,9 @@ function check(name: string, passed: boolean, detail = "") {
 }
 
 const bucketName = readGcsBucketName();
+const maxRetentionDays = readMaxRetentionDays(
+  process.env.GCS_MAX_RETENTION_DAYS,
+);
 const bucket = new Storage().bucket(bucketName);
 
 const [metadata] = await bucket.getMetadata();
@@ -65,6 +78,15 @@ check(
   publicBindings.length === 0,
   publicBindings.map((binding) => binding.role).join(", "),
 );
+
+const retention = assessGcsRetention(
+  metadata as GcsRetentionMetadata,
+  maxRetentionDays,
+);
+
+for (const item of retention.checks) {
+  check(item.name, item.passed, item.detail);
+}
 
 const storage = createGcsStorageService();
 const prefix = `storage-check/${randomUUID()}`;
@@ -141,6 +163,24 @@ try {
 }
 
 check("a deleted object is gone", !(await storage.headObject(key)).exists);
+
+// With versioning, the delete above only made the test object noncurrent.
+// The app's own deletes leave such versions to the lifecycle rule checked
+// above; the check's test data is removed now.
+const [versions] = await bucket.getFiles({
+  prefix: `${prefix}/`,
+  versions: true,
+});
+
+check(
+  "a delete leaves no noncurrent copy unless versioning is on",
+  versions.length === 0 || metadata.versioning?.enabled === true,
+  `${String(versions.length)} noncurrent version(s)`,
+);
+
+for (const version of versions) {
+  await version.delete({ ignoreNotFound: true });
+}
 
 if (failures.length > 0) {
   console.error(`\n${String(failures.length)} check(s) failed.`);

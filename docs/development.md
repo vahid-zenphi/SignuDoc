@@ -109,13 +109,64 @@ Before using a bucket, check it:
 GCS_BUCKET=BUCKET node scripts/check-gcs-bucket.ts
 ```
 
-The script uses your own credentials, which need to be able to read the bucket's settings and IAM policy. It checks that:
+The script uses your own credentials, which need to be able to read the bucket's settings and IAM policy, and list objects. It checks that:
 
 - uniform bucket-level access is on;
 - public access prevention is enforced;
-- no IAM binding is public.
+- no IAM binding is public;
+- a deleted document doesn't stay recoverable forever (see [Deleted documents and backups](#deleted-documents-and-backups)). Set `GCS_MAX_RETENTION_DAYS` to the longest your retention policy allows, and the script also fails a bucket that keeps deleted documents longer than that.
 
-It then runs the storage driver end to end under a throwaway `storage-check/` prefix: write, read, stream, a `keepExisting` write that leaves the first object, a fetch without credentials that must be refused, and a delete.
+It then runs the storage driver end to end under a throwaway `storage-check/` prefix: write, read, stream, a `keepExisting` write that leaves the first object, a fetch without credentials that must be refused, and a delete. With versioning on, it also deletes the noncurrent versions of its own test object. Soft delete can still keep that object restorable for its duration.
+
+#### Deleted documents and backups
+
+When the app deletes a file, the driver deletes the live object. This happens when an envelope is deleted, when a signer's data is erased, and when the retention job runs. Two bucket settings can keep a copy anyway, and a copy kept is a copy someone can restore:
+
+- **Soft delete** keeps any deleted object restorable for its retention duration. New buckets get 7 days unless told otherwise.
+- **Object Versioning** turns a deleted object into a noncurrent version. **Without a lifecycle rule, noncurrent versions are kept forever.** That would quietly undo every deletion and erasure.
+
+So a deleted document stays recoverable for up to the noncurrent-version expiry plus the soft-delete duration. Choose that window from your backup and retention policy, then set the bucket to match it.
+
+Soft delete only:
+
+```bash
+gcloud storage buckets update gs://BUCKET --soft-delete-duration=DAYSd
+```
+
+Use `--clear-soft-delete` to turn it off.
+
+With versioning, add a rule that deletes noncurrent versions. In `lifecycle.json`, replacing `30` with your number of days (30 is only an example, not a recommendation):
+
+```json
+{
+  "lifecycle": {
+    "rule": [
+      {
+        "action": { "type": "Delete" },
+        "condition": { "daysSinceNoncurrentTime": 30 }
+      }
+    ]
+  }
+}
+```
+
+Then apply the rule before turning versioning on:
+
+```bash
+gcloud storage buckets update gs://BUCKET --lifecycle-file=lifecycle.json
+```
+
+```bash
+gcloud storage buckets update gs://BUCKET --versioning
+```
+
+Then check the result against your limit:
+
+```bash
+GCS_BUCKET=BUCKET GCS_MAX_RETENTION_DAYS=LIMIT node scripts/check-gcs-bucket.ts
+```
+
+Cloud SQL backups cover the database only, not the files. If you need to restore files, use versioning with an expiry rule, or soft delete. In both cases a deleted document stays restorable for the window you chose, so state that window in your retention and privacy terms.
 
 To run the end-to-end test against the bucket:
 
@@ -123,7 +174,7 @@ To run the end-to-end test against the bucket:
 E2E_STORAGE_DRIVER=gcs GCS_BUCKET=BUCKET npm run test:e2e
 ```
 
-On GCS the upload page sends the PDF through the app, as with local disk, rather than straight to storage. A Cloud Run request can carry up to 32 MB, which fits the 20 MB upload limit, so `/api/v1/uploads` answers 404 there. The built-in backup job (`/api/internal/backup`) only writes to a Vercel Blob store and does nothing on GCS. Use Cloud SQL backups and object versioning on the bucket instead.
+On GCS the upload page sends the PDF through the app, as with local disk, rather than straight to storage. A Cloud Run request can carry up to 32 MB, which fits the 20 MB upload limit, so `/api/v1/uploads` answers 404 there. The built-in backup job (`/api/internal/backup`) only writes to a Vercel Blob store and does nothing on GCS. Use Cloud SQL backups for the database, and, for files, the bucket settings in [Deleted documents and backups](#deleted-documents-and-backups).
 
 ## Database
 
