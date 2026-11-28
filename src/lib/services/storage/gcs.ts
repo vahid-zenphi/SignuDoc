@@ -157,18 +157,17 @@ export async function openStream(
   }
 
   return new ReadableStream<Uint8Array>({
-    async cancel(reason) {
+    cancel(reason) {
       // Close the GCS read first, so a client that goes away mid-download
       // never leaves it open, even while a read is still waiting for
-      // bytes. Then let the iterator finish its own cleanup.
+      // bytes. The iterator's own cleanup waits for the stream to finish
+      // closing, which a socket may never do, so it runs on its own: the
+      // cancel does not wait for it, and its outcome is ignored.
       pending = null;
       readable.destroy();
-
-      try {
-        await iterator.return?.(reason);
-      } catch {
-        // The stream was just destroyed on purpose; nothing to report.
-      }
+      iterator.return?.(reason).catch(() => {
+        // The stream was destroyed on purpose; nothing to report.
+      });
     },
     async pull(controller) {
       const result = pending ?? (await iterator.next());

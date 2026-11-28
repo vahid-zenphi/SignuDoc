@@ -611,21 +611,33 @@ async function settlesWithin(promise: Promise<unknown>, milliseconds = 500) {
   ]);
 }
 
+// Each case twice: cancelled at once, and cancelled after one turn of the
+// event loop, once the adapter's own read of the source is really waiting.
+// The second is the one that hung (reported in review, reproduced on Node
+// 24.18): with a source slow to close, cancel waited on iterator cleanup.
 for (const closesSlowly of [false, true]) {
-  test(`cancelling while a read waits on a stalled download closes the GCS read${closesSlowly ? ", even one slow to close" : ""}`, async () => {
-    const source = stalledSource({ closesSlowly });
-    const reader = (await openStream(source)).getReader();
+  for (const afterATurn of [false, true]) {
+    test(`cancelling while a read waits on a stalled download closes the GCS read${closesSlowly ? ", even one slow to close" : ""}${afterATurn ? ", once the read is under way" : ""}`, async () => {
+      const source = stalledSource({ closesSlowly });
+      const reader = (await openStream(source)).getReader();
 
-    assert.equal((await reader.read()).done, false);
+      assert.equal((await reader.read()).done, false);
 
-    // The second read waits for bytes that never come.
-    const waiting = reader.read();
+      // The second read waits for bytes that never come.
+      const waiting = reader.read();
 
-    assert.equal(await settlesWithin(reader.cancel()), "settled");
-    assert.equal(source.destroyed, true);
-    // The waiting read ends rather than hanging on.
-    assert.equal(await settlesWithin(waiting), "settled");
-  });
+      if (afterATurn) {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+      }
+
+      assert.equal(await settlesWithin(reader.cancel()), "settled");
+      assert.equal(source.destroyed, true);
+      // The waiting read ends rather than hanging on.
+      assert.equal(await settlesWithin(waiting), "settled");
+    });
+  }
 }
 
 test("keys are normalized and paths that climb out are refused", async () => {
