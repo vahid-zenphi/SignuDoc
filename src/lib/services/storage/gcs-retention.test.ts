@@ -138,6 +138,80 @@ test("the shortest of several noncurrent rules wins, and isLive: false with age 
   );
 });
 
+test("a rule is counted by the largest of its conditions, since GCS needs all of them", () => {
+  // The case from review: deleted the day it was made, this document is
+  // only deleted once it is 365 days old, not after 1 day noncurrent.
+  const metadata = {
+    lifecycle: {
+      rule: [
+        {
+          action: { type: "Delete" },
+          condition: { age: 365, daysSinceNoncurrentTime: 1 },
+        },
+      ],
+    },
+    versioning: { enabled: true },
+  };
+
+  assert.equal(noncurrentExpiryDays(metadata), 365);
+
+  const retention = assessGcsRetention(metadata, 7);
+
+  assert.equal(retention.checks[1]!.passed, false);
+  assert.match(retention.checks[1]!.detail, /365 days/);
+});
+
+test("of several rules, the one that deletes soonest in every case wins", () => {
+  assert.equal(
+    noncurrentExpiryDays({
+      lifecycle: {
+        rule: [
+          {
+            action: { type: "Delete" },
+            condition: { age: 365, daysSinceNoncurrentTime: 1 },
+          },
+          {
+            action: { type: "Delete" },
+            condition: { daysSinceNoncurrentTime: 30 },
+          },
+        ],
+      },
+    }),
+    30,
+  );
+});
+
+test("isLive: false alone deletes noncurrent versions without waiting", () => {
+  assert.equal(
+    noncurrentExpiryDays({
+      lifecycle: {
+        rule: [{ action: { type: "Delete" }, condition: { isLive: false } }],
+      },
+    }),
+    0,
+  );
+});
+
+test("a rule with a day count that is not a whole number is not counted", () => {
+  assert.equal(
+    noncurrentExpiryDays({
+      lifecycle: {
+        rule: [
+          {
+            action: { type: "Delete" },
+            condition: { daysSinceNoncurrentTime: -1 },
+          },
+          {
+            action: { type: "Delete" },
+            condition: { daysSinceNoncurrentTime: "7" as never },
+          },
+        ],
+      },
+    }),
+    null,
+  );
+});
+
 test("GCS_MAX_RETENTION_DAYS is a whole number of days", () => {
   assert.equal(readMaxRetentionDays(undefined), undefined);
   assert.equal(readMaxRetentionDays(" "), undefined);

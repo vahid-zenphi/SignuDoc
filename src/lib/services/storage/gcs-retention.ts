@@ -46,12 +46,24 @@ export type GcsRetention = {
   softDeleteDays: number;
 };
 
+function isDayCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 /**
  * The days after which a lifecycle rule deletes noncurrent versions, or
- * null when no rule does. A Delete rule counts when its only conditions
- * are about time spent noncurrent (daysSinceNoncurrentTime), or about age
- * limited to versions that are not live (isLive: false). The shortest
- * matching rule wins, since any one of them deletes the version.
+ * null when no rule does. Only Delete rules whose conditions are among
+ * `age`, `daysSinceNoncurrentTime` and `isLive` are counted, and only when
+ * they are limited to noncurrent versions (`isLive: false`, or a
+ * `daysSinceNoncurrentTime`, which only a noncurrent version has).
+ *
+ * GCS acts on a rule only once **all** its conditions hold, so a rule's
+ * days are the largest of its time conditions, not the smallest. `age`
+ * counts from when the object was made, which is never after it became
+ * noncurrent, so `age: 365` with `daysSinceNoncurrentTime: 1` can keep a
+ * document made and deleted on the same day for 365 days. Taking the
+ * largest is an upper bound for every version. Between rules, the
+ * shortest wins, since any one of them deletes the version.
  */
 export function noncurrentExpiryDays(
   metadata: GcsRetentionMetadata,
@@ -69,22 +81,29 @@ export function noncurrentExpiryDays(
     );
 
     // A rule narrowed by anything else (a prefix, a storage class, a
-    // date) does not reach every deleted document.
-    if (otherConditions.length > 0) {
+    // date, a number of newer versions) does not reach every deleted
+    // document in a bounded time, so it is not counted.
+    if (otherConditions.length > 0 || isLive === true) {
       continue;
     }
 
-    let days: number | null = null;
-
-    if (typeof daysSinceNoncurrentTime === "number" && isLive !== true) {
-      days = daysSinceNoncurrentTime;
-    } else if (isLive === false && typeof age === "number") {
-      // Age counts from creation, so a version is gone no later than this
-      // after it became noncurrent.
-      days = age;
+    // A rule that could also match live objects is not a rule for
+    // deleted documents (an `age`-only rule would delete live ones).
+    if (daysSinceNoncurrentTime === undefined && isLive !== false) {
+      continue;
     }
 
-    if (days !== null && days >= 0 && (shortest === null || days < shortest)) {
+    if (
+      (age !== undefined && !isDayCount(age)) ||
+      (daysSinceNoncurrentTime !== undefined &&
+        !isDayCount(daysSinceNoncurrentTime))
+    ) {
+      continue;
+    }
+
+    const days = Math.max(age ?? 0, daysSinceNoncurrentTime ?? 0);
+
+    if (shortest === null || days < shortest) {
       shortest = days;
     }
   }
