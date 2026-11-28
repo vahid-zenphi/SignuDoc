@@ -77,12 +77,13 @@ A document you send often can be kept as a template: open any envelope, sent or 
 
 ## Storage
 
-Documents, signed PDFs, audit certificates, drawn signature images, and the small first-page pictures shown on the dashboard are stored in one of two places:
+Documents, signed PDFs, audit certificates, drawn signature images, and the small first-page pictures shown on the dashboard are stored in one of three places:
 
 - **Vercel Blob**, in a private store. This is used whenever a Blob store is connected to the project (Vercel sets `BLOB_READ_WRITE_TOKEN`, or `BLOB_STORE_ID` for a store that signs in with the project's OIDC token), and always on Vercel. Nothing in the store has a public URL; every download goes through the app, which checks who is asking first.
+- **Google Cloud Storage**, in a private bucket named by `GCS_BUCKET`. This is used when `GCS_BUCKET` is set and no Blob store is connected. As with Blob, nothing has a public URL: the driver never sets an object ACL or makes a signed URL, and every download goes through the app. Credentials come from Application Default Credentials (the Cloud Run service account, or `gcloud auth application-default login` on your machine). See [Google Cloud Storage](#google-cloud-storage) below.
 - **Local disk**, under `.data/storage` (change it with `STORAGE_LOCAL_DIR`). This is the default everywhere else, including local development.
 
-`STORAGE_DRIVER=blob` or `STORAGE_DRIVER=local` overrides the choice.
+`STORAGE_DRIVER=blob`, `STORAGE_DRIVER=gcs` or `STORAGE_DRIVER=local` overrides the choice. With both a Blob store and `GCS_BUCKET` configured, `STORAGE_DRIVER` must say which.
 
 On Vercel Blob, the upload page sends the PDF straight from the browser to the store with a short-lived signed URL, because a request to a Vercel Function cannot be larger than 4.5 MB. The upload lands in a pending folder, the app reads it back and validates it like any other upload, stores its own copy, and deletes the pending one. A pending upload that is never picked up is deleted by Blob after a day.
 
@@ -91,6 +92,38 @@ To run the end-to-end test against a real Blob store instead of local disk:
 ```bash
 E2E_STORAGE_DRIVER=blob BLOB_READ_WRITE_TOKEN=... npm run test:e2e
 ```
+
+### Google Cloud Storage
+
+Make the bucket private:
+
+```bash
+gcloud storage buckets create gs://BUCKET --location=REGION --uniform-bucket-level-access --public-access-prevention
+```
+
+Give the app's service account `roles/storage.objectUser` on that bucket only. It needs nothing at the project level.
+
+Before using a bucket, check it:
+
+```bash
+GCS_BUCKET=BUCKET node scripts/check-gcs-bucket.ts
+```
+
+The script uses your own credentials, which need to be able to read the bucket's settings and IAM policy. It checks that:
+
+- uniform bucket-level access is on;
+- public access prevention is enforced;
+- no IAM binding is public.
+
+It then runs the storage driver end to end under a throwaway `storage-check/` prefix: write, read, stream, a `keepExisting` write that leaves the first object, a fetch without credentials that must be refused, and a delete.
+
+To run the end-to-end test against the bucket:
+
+```bash
+E2E_STORAGE_DRIVER=gcs GCS_BUCKET=BUCKET npm run test:e2e
+```
+
+On GCS the upload page sends the PDF through the app, as with local disk, rather than straight to storage. A Cloud Run request can carry up to 32 MB, which fits the 20 MB upload limit, so `/api/v1/uploads` answers 404 there. The built-in backup job (`/api/internal/backup`) only writes to a Vercel Blob store and does nothing on GCS. Use Cloud SQL backups and object versioning on the bucket instead.
 
 ## Database
 
