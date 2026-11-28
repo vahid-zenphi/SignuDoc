@@ -58,9 +58,46 @@ function createFakeBucket() {
       const file: GcsFileClient = {
         createReadStream(options) {
           calls.push({ method: "createReadStream", name, options });
-          const object = live(name, generation);
 
-          return Readable.from([object.body]);
+          // As the real client does: nothing is asked of GCS until the
+          // stream is first read, and a generation that is gone by then is
+          // reported later, as an error on the stream, never thrown here.
+          let requested = false;
+
+          return new Readable({
+            read() {
+              if (requested) {
+                return;
+              }
+
+              requested = true;
+              setImmediate(() => {
+                beforeRead?.();
+                beforeRead = null;
+
+                if (failWith?.method === "createReadStream") {
+                  this.destroy(failWith.error);
+                  return;
+                }
+
+                let object: StoredObject;
+
+                try {
+                  object = live(name, generation);
+                } catch (error) {
+                  this.destroy(error as Error);
+                  return;
+                }
+
+                // In two chunks, so a stream is read past its first one.
+                const middle = Math.ceil(object.body.byteLength / 2);
+
+                this.push(object.body.subarray(0, middle));
+                this.push(object.body.subarray(middle));
+                this.push(null);
+              });
+            },
+          });
         },
         async delete(options) {
           calls.push({ method: "delete", name, options });
@@ -447,6 +484,100 @@ test("a read pins the generation, so bytes and metadata always match", async () 
   assert.equal(new TextDecoder().decode(object.body), "a longer replacement");
   assert.equal(object.contentType, "application/pdf");
   assert.equal(object.contentLength, object.body.byteLength);
+});
+
+test("a stream whose object is replaced before GCS answers is opened again, with a matching length", async () => {
+  const { fake, storage } = service();
+
+  await storage.putObject({
+    body: Buffer.from("short"),
+    contentType: "text/plain",
+    key: "signed.pdf",
+  });
+
+  // Written again after its metadata was read, before the media request:
+  // the pinned generation is gone, which GCS reports on the stream.
+  fake.onNextRead(() => {
+    fake.objects.set("signed.pdf", {
+      body: Buffer.from("%PDF-1.7 a longer replacement"),
+      contentType: "application/pdf",
+      generation: 99,
+    });
+  });
+
+  const streamed = await storage.getObjectStream("signed.pdf");
+
+  assert.equal(streamed.contentType, "application/pdf");
+  assert.equal(streamed.contentLength, 29);
+  assert.equal(await readAll(streamed.stream), "%PDF-1.7 a longer replacement");
+  // One stream for the generation that was gone, and one that worked.
+  assert.equal(
+    fake.calls.filter((call) => call.method === "createReadStream").length,
+    2,
+  );
+});
+
+test("a stream whose object is deleted before GCS answers is not found, before any response", async () => {
+  const { fake, storage } = service();
+
+  await storage.putObject({
+    body: Buffer.from("%PDF-1.7"),
+    contentType: "application/pdf",
+    key: "signed.pdf",
+  });
+  fake.onNextRead(() => {
+    fake.objects.delete("signed.pdf");
+  });
+
+  await assert.rejects(
+    storage.getObjectStream("signed.pdf"),
+    StorageObjectNotFoundError,
+  );
+});
+
+test("an error opening a stream is reported, not turned into not found", async () => {
+  const { fake, storage } = service();
+
+  await storage.putObject({
+    body: Buffer.from("%PDF-1.7"),
+    contentType: "application/pdf",
+    key: "signed.pdf",
+  });
+  fake.failNext("createReadStream", httpError(403));
+
+  await assert.rejects(storage.getObjectStream("signed.pdf"), /HTTP 403/);
+});
+
+test("an empty object streams as empty", async () => {
+  const { storage } = service();
+
+  await storage.putObject({
+    body: new Uint8Array(),
+    contentType: "application/octet-stream",
+    key: "empty",
+  });
+
+  const streamed = await storage.getObjectStream("empty");
+
+  assert.equal(streamed.contentLength, 0);
+  assert.equal(await readAll(streamed.stream), "");
+});
+
+test("cancelling a stream stops the GCS read", async () => {
+  const { storage } = service();
+
+  await storage.putObject({
+    body: Buffer.from("%PDF-1.7 some bytes"),
+    contentType: "application/pdf",
+    key: "signed.pdf",
+  });
+
+  const streamed = await storage.getObjectStream("signed.pdf");
+  const reader = streamed.stream.getReader();
+
+  assert.equal((await reader.read()).done, false);
+  await reader.cancel();
+  assert.equal((await reader.read()).done, true);
 });
 
 test("keys are normalized and paths that climb out are refused", async () => {

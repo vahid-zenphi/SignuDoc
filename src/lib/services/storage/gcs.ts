@@ -125,6 +125,56 @@ function toLength(size: number | string | undefined): number | undefined {
   return Number.isSafeInteger(length) && length >= 0 ? length : undefined;
 }
 
+function asBytes(chunk: unknown): Uint8Array {
+  if (chunk instanceof Uint8Array) {
+    return chunk;
+  }
+
+  if (typeof chunk === "string") {
+    return Buffer.from(chunk);
+  }
+
+  throw new TypeError("A GCS read stream gave a chunk that is not bytes.");
+}
+
+/**
+ * Reads the first chunk of `readable` (or its end, for an empty object)
+ * and only then returns it as a web stream that starts with that chunk. An
+ * error before any byte, such as a 404, rejects here, while the caller can
+ * still answer properly. An error after that fails the stream itself.
+ */
+export async function openStream(
+  readable: Readable,
+): Promise<ReadableStream<Uint8Array>> {
+  const iterator = readable[Symbol.asyncIterator]();
+  let pending: IteratorResult<unknown> | null;
+
+  try {
+    pending = await iterator.next();
+  } catch (error) {
+    readable.destroy();
+    throw error;
+  }
+
+  return new ReadableStream<Uint8Array>({
+    async cancel(reason) {
+      await iterator.return?.(reason);
+    },
+    async pull(controller) {
+      const result = pending ?? (await iterator.next());
+
+      pending = null;
+
+      if (result.done) {
+        controller.close();
+        return;
+      }
+
+      controller.enqueue(asBytes(result.value));
+    },
+  });
+}
+
 export function createGcsStorageService({
   bucket,
   env = process.env,
@@ -234,17 +284,22 @@ export function createGcsStorageService({
       });
     },
     async getObjectStream(key) {
-      // The stream itself only fails once it is read, too late to say "not
-      // found". The metadata read before it does that, and pins the
-      // generation so the length given matches the bytes that follow.
+      // The metadata read pins the generation, so the length given matches
+      // the bytes that follow. The stream is only handed back once GCS has
+      // answered the media request with its first bytes: the client
+      // library starts that request on the first read and reports a
+      // generation that is gone (replaced or deleted since the metadata
+      // read) as a stream error, which by then would arrive after a 200 and
+      // its Content-Length had gone out. Opened here, it is retried or
+      // reported as not found instead.
       return readPinned(key, async (file, metadata, normalizedKey) => ({
         bucketName,
         contentLength: toLength(metadata.size),
         contentType: metadata.contentType,
         key: normalizedKey,
-        stream: Readable.toWeb(
+        stream: await openStream(
           file.createReadStream({ validation: "crc32c" }),
-        ) as ReadableStream<Uint8Array>,
+        ),
       }));
     },
     headObject,
