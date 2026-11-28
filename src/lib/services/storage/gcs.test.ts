@@ -8,6 +8,7 @@ import {
   createGcsStorageService,
   type GcsBucketClient,
   type GcsFileClient,
+  openStream,
   readGcsBucketName,
 } from "./gcs.ts";
 import { StorageObjectNotFoundError } from "./types.ts";
@@ -579,6 +580,53 @@ test("cancelling a stream stops the GCS read", async () => {
   await reader.cancel();
   assert.equal((await reader.read()).done, true);
 });
+
+/** A source that gives one chunk, then never another: a stalled download. */
+function stalledSource(options: { closesSlowly?: boolean } = {}) {
+  let sent = false;
+
+  return new Readable({
+    read() {
+      if (!sent) {
+        sent = true;
+        this.push(Buffer.from("%PDF-1.7 first chunk"));
+      }
+    },
+    ...(options.closesSlowly
+      ? {
+          // A socket that never finishes closing.
+          destroy() {},
+        }
+      : {}),
+  });
+}
+
+/** Resolves with "settled" or "timed out", so a hang fails the test instead of the run. */
+async function settlesWithin(promise: Promise<unknown>, milliseconds = 500) {
+  return Promise.race([
+    promise.then(() => "settled"),
+    new Promise((resolve) => {
+      setTimeout(() => resolve("timed out"), milliseconds).unref();
+    }),
+  ]);
+}
+
+for (const closesSlowly of [false, true]) {
+  test(`cancelling while a read waits on a stalled download closes the GCS read${closesSlowly ? ", even one slow to close" : ""}`, async () => {
+    const source = stalledSource({ closesSlowly });
+    const reader = (await openStream(source)).getReader();
+
+    assert.equal((await reader.read()).done, false);
+
+    // The second read waits for bytes that never come.
+    const waiting = reader.read();
+
+    assert.equal(await settlesWithin(reader.cancel()), "settled");
+    assert.equal(source.destroyed, true);
+    // The waiting read ends rather than hanging on.
+    assert.equal(await settlesWithin(waiting), "settled");
+  });
+}
 
 test("keys are normalized and paths that climb out are refused", async () => {
   const { storage } = service();

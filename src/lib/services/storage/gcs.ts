@@ -158,7 +158,17 @@ export async function openStream(
 
   return new ReadableStream<Uint8Array>({
     async cancel(reason) {
-      await iterator.return?.(reason);
+      // Close the GCS read first, so a client that goes away mid-download
+      // never leaves it open, even while a read is still waiting for
+      // bytes. Then let the iterator finish its own cleanup.
+      pending = null;
+      readable.destroy();
+
+      try {
+        await iterator.return?.(reason);
+      } catch {
+        // The stream was just destroyed on purpose; nothing to report.
+      }
     },
     async pull(controller) {
       const result = pending ?? (await iterator.next());
