@@ -77,12 +77,13 @@ A document you send often can be kept as a template: open any envelope, sent or 
 
 ## Storage
 
-Documents, signed PDFs, audit certificates, drawn signature images, and the small first-page pictures shown on the dashboard are stored in one of two places:
+Documents, signed PDFs, audit certificates, drawn signature images, and the small first-page pictures shown on the dashboard are stored in one of three places:
 
 - **Vercel Blob**, in a private store. This is used whenever a Blob store is connected to the project (Vercel sets `BLOB_READ_WRITE_TOKEN`, or `BLOB_STORE_ID` for a store that signs in with the project's OIDC token), and always on Vercel. Nothing in the store has a public URL; every download goes through the app, which checks who is asking first.
+- **Google Cloud Storage**, in a private bucket named by `GCS_BUCKET`. This is used when `GCS_BUCKET` is set and no Blob store is connected. As with Blob, nothing has a public URL: the driver never sets an object ACL or makes a signed URL, and every download goes through the app. Credentials come from Application Default Credentials (the Cloud Run service account, or `gcloud auth application-default login` on your machine). See [Google Cloud Storage](#google-cloud-storage) below.
 - **Local disk**, under `.data/storage` (change it with `STORAGE_LOCAL_DIR`). This is the default everywhere else, including local development.
 
-`STORAGE_DRIVER=blob` or `STORAGE_DRIVER=local` overrides the choice.
+`STORAGE_DRIVER=blob`, `STORAGE_DRIVER=gcs` or `STORAGE_DRIVER=local` overrides the choice. With both a Blob store and `GCS_BUCKET` configured, `STORAGE_DRIVER` must say which.
 
 On Vercel Blob, the upload page sends the PDF straight from the browser to the store with a short-lived signed URL, because a request to a Vercel Function cannot be larger than 4.5 MB. The upload lands in a pending folder, the app reads it back and validates it like any other upload, stores its own copy, and deletes the pending one. A pending upload that is never picked up is deleted by Blob after a day.
 
@@ -91,6 +92,91 @@ To run the end-to-end test against a real Blob store instead of local disk:
 ```bash
 E2E_STORAGE_DRIVER=blob BLOB_READ_WRITE_TOKEN=... npm run test:e2e
 ```
+
+### Google Cloud Storage
+
+Make the bucket private:
+
+```bash
+gcloud storage buckets create gs://BUCKET --location=REGION --uniform-bucket-level-access --public-access-prevention
+```
+
+Give the app's service account `roles/storage.objectUser` on that bucket only. It needs nothing at the project level.
+
+Before using a bucket, check it:
+
+```bash
+GCS_BUCKET=BUCKET node scripts/check-gcs-bucket.ts
+```
+
+The script uses your own credentials, which need to be able to read the bucket's settings and IAM policy, and list objects. It checks that:
+
+- uniform bucket-level access is on;
+- public access prevention is enforced;
+- no IAM binding is public;
+- the bucket's configured policy eventually makes deleted documents eligible for permanent deletion (see [Deleted documents and backups](#deleted-documents-and-backups)). With `GCS_MAX_RETENTION_DAYS` set, it also fails a bucket whose policy keeps deleted documents longer than that before they become eligible. This checks the configuration, not when GCS actually deletes anything.
+
+It then runs the storage driver end to end under a throwaway `storage-check/` prefix: write, read, stream, a `keepExisting` write that leaves the first object, a fetch without credentials that must be refused, and a delete. With versioning on, it also deletes the noncurrent versions of its own test object. Soft delete can still keep that object restorable for its duration.
+
+#### Deleted documents and backups
+
+When the app deletes a file, the driver deletes the live object. This happens when an envelope is deleted, when a signer's data is erased, and when the retention job runs. Two bucket settings can keep a copy anyway, and a copy kept is a copy someone can restore:
+
+- **Soft delete** keeps any deleted object restorable for its retention duration. New buckets get 7 days unless told otherwise.
+- **Object Versioning** turns a deleted object into a noncurrent version. **Without a lifecycle rule, noncurrent versions are kept forever.** That would quietly undo every deletion and erasure.
+
+Under the configured policy, a deleted document becomes eligible for permanent deletion after the noncurrent-version expiry plus the soft-delete duration. That's when it becomes _eligible_, not when it's gone. GCS runs lifecycle actions asynchronously, and Google advises against relying on them finishing by any deadline. So this figure describes the configuration, not an erasure date. Choose the policy from your backup and retention needs, then set the bucket to match it.
+
+A lifecycle rule acts only once **all** its conditions hold. `age` counts from when the object was made, so a rule such as `"age": 365, "daysSinceNoncurrentTime": 1` keeps a document made and deleted on the same day for about a year. The check counts each rule by its slowest condition.
+
+Soft delete only:
+
+```bash
+gcloud storage buckets update gs://BUCKET --soft-delete-duration=DAYSd
+```
+
+Use `--clear-soft-delete` to turn it off.
+
+With versioning, add a rule that deletes noncurrent versions. In `lifecycle.json`, replacing `30` with your number of days (30 is only an example, not a recommendation):
+
+```json
+{
+  "lifecycle": {
+    "rule": [
+      {
+        "action": { "type": "Delete" },
+        "condition": { "daysSinceNoncurrentTime": 30 }
+      }
+    ]
+  }
+}
+```
+
+Then apply the rule before turning versioning on:
+
+```bash
+gcloud storage buckets update gs://BUCKET --lifecycle-file=lifecycle.json
+```
+
+```bash
+gcloud storage buckets update gs://BUCKET --versioning
+```
+
+Then check the configured policy against your limit:
+
+```bash
+GCS_BUCKET=BUCKET GCS_MAX_RETENTION_DAYS=LIMIT node scripts/check-gcs-bucket.ts
+```
+
+Cloud SQL backups cover the database only, not the files. If you need to restore files, use versioning with an expiry rule, or soft delete. Either way, a deleted document stays restorable at least until the policy makes it eligible for deletion, and possibly for some time after. Don't present the calculated figure to customers as a guaranteed erasure date. What you promise in your retention and privacy terms is a decision for whoever owns those terms. Base it on Google's own commitments for deletion, not on this check.
+
+To run the end-to-end test against the bucket:
+
+```bash
+E2E_STORAGE_DRIVER=gcs GCS_BUCKET=BUCKET npm run test:e2e
+```
+
+On GCS the upload page sends the PDF through the app, as with local disk, rather than straight to storage. A Cloud Run request can carry up to 32 MB, which fits the 20 MB upload limit, so `/api/v1/uploads` answers 404 there. The built-in backup job (`/api/internal/backup`) only writes to a Vercel Blob store and does nothing on GCS. Use Cloud SQL backups for the database, and, for files, the bucket settings in [Deleted documents and backups](#deleted-documents-and-backups).
 
 ## Database
 

@@ -203,9 +203,9 @@ curl https://sign.example.com/api/v1/envelopes \
 ```
 
 The upload URL works for 10 minutes, and an upload that is never used is
-deleted after a day. Installs that keep files on their own disk (not on
-Vercel) do not need this and answer 404: send PDFs of up to 20 MB in the
-form.
+deleted after a day. Installs that don't use Vercel Blob (files on their
+own disk, or in Google Cloud Storage) don't need this and answer 404:
+send PDFs of up to 20 MB in the form.
 
 ## The envelope
 
