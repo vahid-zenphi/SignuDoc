@@ -1,0 +1,789 @@
+{
+  "auth": {
+    "bearer": [{ "key": "token", "type": "string", "value": "{{apiKey}}" }],
+    "type": "bearer"
+  },
+  "event": [],
+  "info": {
+    "description": "Exercise a local SignuDoc install's v1 API (docs/api.md) without Zenphi.\n\nSetup is in tools/postman/README.md: run the app, make an API key and a webhook endpoint in Settings, then set apiKey and signerEmail in the environment.\n\nRun the folders in order. After folder 2, sign in a browser: the signing link is in the captured email (node tools/postman/outbox.mjs). Then run folder 3.\n\nThis tests the SignuDoc API as it is in this repository. A service built on top of SignuDoc may expose a different API.",
+    "name": "SignuDoc local API kit",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "item": [
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"200: the key works\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"the key can write\", () => pm.expect(pm.response.json().key.scope).to.eql(\"write\"));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "Who am I",
+          "request": {
+            "description": "Which key this is and whom it acts as. A first check that baseUrl and apiKey are right.",
+            "header": [],
+            "method": "GET",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "me"],
+              "raw": "{{baseUrl}}/api/v1/me"
+            }
+          },
+          "response": []
+        }
+      ],
+      "name": "1. Check the key"
+    },
+    {
+      "item": [
+        {
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "exec": [
+                  "// A fresh key per run, kept so the replay in folder 3 can reuse it.",
+                  "pm.collectionVariables.set(\"idempotencyKey\", \"postman-\" + Date.now());"
+                ],
+                "type": "text/javascript"
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"201: created\", () => pm.response.to.have.status(201));",
+                  "const envelope = pm.response.json();",
+                  "pm.test(\"sent\", () => pm.expect(envelope.status).to.eql(\"sent\"));",
+                  "pm.test(\"one signer, notified\", () => pm.expect(envelope.signers[0].status).to.eql(\"notified\"));",
+                  "pm.collectionVariables.set(\"envelopeId\", envelope.id);",
+                  "pm.collectionVariables.set(\"signerId\", envelope.signers[0].id);",
+                  "console.log(\"Envelope \" + envelope.id + \" sent. Sign it: node tools/postman/outbox.mjs\");"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "Create and send",
+          "request": {
+            "body": {
+              "formdata": [
+                {
+                  "description": "The PDF. Postman resolves this path against its working directory (Settings, General): set that to the tools/postman folder of the repository, or pick the file again here.",
+                  "key": "file",
+                  "src": "sample.pdf",
+                  "type": "file"
+                },
+                {
+                  "key": "data",
+                  "type": "text",
+                  "value": "{\n  \"fields\": [\n    {\n      \"height\": 0.07,\n      \"page\": 1,\n      \"signer\": \"client\",\n      \"type\": \"signature\",\n      \"width\": 0.35,\n      \"x\": 0.1,\n      \"y\": 0.72\n    },\n    {\n      \"height\": 0.04,\n      \"page\": 1,\n      \"signer\": \"client\",\n      \"type\": \"date\",\n      \"width\": 0.25,\n      \"x\": 0.55,\n      \"y\": 0.75\n    }\n  ],\n  \"metadata\": {\n    \"source\": \"postman-kit\"\n  },\n  \"send\": {\n    \"expiresInDays\": 7,\n    \"permittedUseConfirmed\": true\n  },\n  \"signers\": [\n    {\n      \"email\": \"{{signerEmail}}\",\n      \"name\": \"{{signerName}}\",\n      \"ref\": \"client\"\n    }\n  ],\n  \"title\": \"Postman kit: sample agreement\"\n}"
+                }
+              ],
+              "mode": "formdata"
+            },
+            "description": "Uploads sample.pdf, names one signer, places a signature and a date field, and sends it. The signer's invitation is captured in .data/outbox: list it with `node tools/postman/outbox.mjs`, open the signing link, and sign. Then run the next requests.",
+            "header": [
+              {
+                "description": "Set by the pre-request script of \"Create and send\".",
+                "key": "Idempotency-Key",
+                "value": "{{idempotencyKey}}"
+              }
+            ],
+            "method": "POST",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "envelopes"],
+              "raw": "{{baseUrl}}/api/v1/envelopes"
+            }
+          },
+          "response": []
+        },
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));",
+                  "const envelope = pm.response.json();",
+                  "console.log(\"status \" + envelope.status + \", signer \" + envelope.signers[0].status);",
+                  "pm.test(\"status is sent or completed\", () => pm.expect([\"sent\", \"completed\"]).to.include(envelope.status));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "Get the envelope",
+          "request": {
+            "description": "The envelope as the API sees it. Run it before and after signing: status goes from sent to completed, and files.signed and files.certificate appear.",
+            "header": [],
+            "method": "GET",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "envelopes", "{{envelopeId}}"],
+              "raw": "{{baseUrl}}/api/v1/envelopes/{{envelopeId}}"
+            }
+          },
+          "response": []
+        },
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "Audit events",
+          "request": {
+            "description": "The audit trail, oldest first: created, sent, viewed (when the signer opens it), signed, completed.",
+            "header": [],
+            "method": "GET",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "envelopes", "{{envelopeId}}", "events"],
+              "raw": "{{baseUrl}}/api/v1/envelopes/{{envelopeId}}/events"
+            }
+          },
+          "response": []
+        },
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"200, or 429 when too soon\", () => pm.expect([200, 429]).to.include(pm.response.code));",
+                  "if (pm.response.code === 429) pm.test(\"Retry-After is set\", () => pm.response.to.have.header(\"Retry-After\"));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "Remind the signer",
+          "request": {
+            "description": "At most once a day per signer, as in the web app. Right after sending it is usually too soon: 429 with Retry-After is the expected answer then.",
+            "header": [],
+            "method": "POST",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "envelopes", "{{envelopeId}}", "remind"],
+              "raw": "{{baseUrl}}/api/v1/envelopes/{{envelopeId}}/remind"
+            }
+          },
+          "response": []
+        }
+      ],
+      "name": "2. Send for signature"
+    },
+    {
+      "item": [
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));",
+                  "const envelope = pm.response.json();",
+                  "pm.test(\"completed: sign it first if this fails\", () => pm.expect(envelope.status).to.eql(\"completed\"));",
+                  "pm.test(\"the files are listed\", () => { pm.expect(envelope.files.signed).to.be.a(\"string\"); pm.expect(envelope.files.certificate).to.be.a(\"string\"); });"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "Check it is completed",
+          "request": {
+            "description": "Run after the signer has signed in the browser. The envelope is completed, and files.signed and files.certificate are set.",
+            "header": [],
+            "method": "GET",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "envelopes", "{{envelopeId}}"],
+              "raw": "{{baseUrl}}/api/v1/envelopes/{{envelopeId}}"
+            }
+          },
+          "response": []
+        },
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"200: completed and downloadable\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"a PDF\", () => pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/pdf\"));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "Download the signed PDF",
+          "request": {
+            "description": "The signed, sealed PDF. Available once the envelope is completed: sign first. Use Send and Download to save it.",
+            "header": [],
+            "method": "GET",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": [
+                "api",
+                "v1",
+                "envelopes",
+                "{{envelopeId}}",
+                "files",
+                "signed"
+              ],
+              "raw": "{{baseUrl}}/api/v1/envelopes/{{envelopeId}}/files/signed"
+            }
+          },
+          "response": []
+        },
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"a PDF\", () => pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/pdf\"));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "Download the certificate",
+          "request": {
+            "description": "The certificate of completion. It prints the signed PDF's SHA-256.",
+            "header": [],
+            "method": "GET",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": [
+                "api",
+                "v1",
+                "envelopes",
+                "{{envelopeId}}",
+                "files",
+                "certificate"
+              ],
+              "raw": "{{baseUrl}}/api/v1/envelopes/{{envelopeId}}/files/certificate"
+            }
+          },
+          "response": []
+        },
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "Webhook deliveries",
+          "request": {
+            "description": "The webhook deliveries the install queued, newest first, with their payloads. Compare with what the local receiver printed.",
+            "header": [],
+            "method": "GET",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "webhook-deliveries?limit=10"],
+              "raw": "{{baseUrl}}/api/v1/webhook-deliveries?limit=10"
+            }
+          },
+          "response": []
+        }
+      ],
+      "name": "3. After signing in the browser"
+    },
+    {
+      "item": [
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"201, replayed\", () => pm.response.to.have.status(201));",
+                  "pm.test(\"Idempotent-Replayed: true\", () => pm.expect(pm.response.headers.get(\"Idempotent-Replayed\")).to.eql(\"true\"));",
+                  "pm.test(\"the same envelope\", () => pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get(\"envelopeId\")));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "Replay the create",
+          "request": {
+            "body": {
+              "formdata": [
+                {
+                  "description": "The PDF. Postman resolves this path against its working directory (Settings, General): set that to the tools/postman folder of the repository, or pick the file again here.",
+                  "key": "file",
+                  "src": "sample.pdf",
+                  "type": "file"
+                },
+                {
+                  "key": "data",
+                  "type": "text",
+                  "value": "{\n  \"fields\": [\n    {\n      \"height\": 0.07,\n      \"page\": 1,\n      \"signer\": \"client\",\n      \"type\": \"signature\",\n      \"width\": 0.35,\n      \"x\": 0.1,\n      \"y\": 0.72\n    },\n    {\n      \"height\": 0.04,\n      \"page\": 1,\n      \"signer\": \"client\",\n      \"type\": \"date\",\n      \"width\": 0.25,\n      \"x\": 0.55,\n      \"y\": 0.75\n    }\n  ],\n  \"metadata\": {\n    \"source\": \"postman-kit\"\n  },\n  \"send\": {\n    \"expiresInDays\": 7,\n    \"permittedUseConfirmed\": true\n  },\n  \"signers\": [\n    {\n      \"email\": \"{{signerEmail}}\",\n      \"name\": \"{{signerName}}\",\n      \"ref\": \"client\"\n    }\n  ],\n  \"title\": \"Postman kit: sample agreement\"\n}"
+                }
+              ],
+              "mode": "formdata"
+            },
+            "description": "Exactly the request \"Create and send\" made, with the same Idempotency-Key. The answer is the first one again, not a second envelope.",
+            "header": [
+              {
+                "description": "Set by the pre-request script of \"Create and send\".",
+                "key": "Idempotency-Key",
+                "value": "{{idempotencyKey}}"
+              }
+            ],
+            "method": "POST",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "envelopes"],
+              "raw": "{{baseUrl}}/api/v1/envelopes"
+            }
+          },
+          "response": []
+        },
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"idempotency_key_reused\", () => pm.expect(pm.response.json().error.code).to.eql(\"idempotency_key_reused\"));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "Reuse the key for a different request",
+          "request": {
+            "body": {
+              "formdata": [
+                {
+                  "description": "The PDF. Postman resolves this path against its working directory (Settings, General): set that to the tools/postman folder of the repository, or pick the file again here.",
+                  "key": "file",
+                  "src": "sample.pdf",
+                  "type": "file"
+                },
+                {
+                  "key": "data",
+                  "type": "text",
+                  "value": "{\n  \"fields\": [\n    {\n      \"height\": 0.07,\n      \"page\": 1,\n      \"signer\": \"client\",\n      \"type\": \"signature\",\n      \"width\": 0.35,\n      \"x\": 0.1,\n      \"y\": 0.72\n    },\n    {\n      \"height\": 0.04,\n      \"page\": 1,\n      \"signer\": \"client\",\n      \"type\": \"date\",\n      \"width\": 0.25,\n      \"x\": 0.55,\n      \"y\": 0.75\n    }\n  ],\n  \"metadata\": {\n    \"source\": \"postman-kit\"\n  },\n  \"send\": {\n    \"expiresInDays\": 7,\n    \"permittedUseConfirmed\": true\n  },\n  \"signers\": [\n    {\n      \"email\": \"{{signerEmail}}\",\n      \"name\": \"{{signerName}}\",\n      \"ref\": \"client\"\n    }\n  ],\n  \"title\": \"A different request\"\n}"
+                }
+              ],
+              "mode": "formdata"
+            },
+            "description": "The same Idempotency-Key with a different body is refused.",
+            "header": [
+              {
+                "description": "Set by the pre-request script of \"Create and send\".",
+                "key": "Idempotency-Key",
+                "value": "{{idempotencyKey}}"
+              }
+            ],
+            "method": "POST",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "envelopes"],
+              "raw": "{{baseUrl}}/api/v1/envelopes"
+            }
+          },
+          "response": []
+        }
+      ],
+      "name": "4. Idempotency"
+    },
+    {
+      "item": [
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"201\", () => pm.response.to.have.status(201));",
+                  "pm.test(\"draft\", () => pm.expect(pm.response.json().status).to.eql(\"draft\"));",
+                  "pm.collectionVariables.set(\"draftEnvelopeId\", pm.response.json().id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "Create a draft",
+          "request": {
+            "body": {
+              "formdata": [
+                {
+                  "description": "The PDF. Postman resolves this path against its working directory (Settings, General): set that to the tools/postman folder of the repository, or pick the file again here.",
+                  "key": "file",
+                  "src": "sample.pdf",
+                  "type": "file"
+                },
+                {
+                  "key": "data",
+                  "type": "text",
+                  "value": "{\n  \"fields\": [\n    {\n      \"height\": 0.07,\n      \"page\": 1,\n      \"signer\": \"client\",\n      \"type\": \"signature\",\n      \"width\": 0.35,\n      \"x\": 0.1,\n      \"y\": 0.72\n    },\n    {\n      \"height\": 0.04,\n      \"page\": 1,\n      \"signer\": \"client\",\n      \"type\": \"date\",\n      \"width\": 0.25,\n      \"x\": 0.55,\n      \"y\": 0.75\n    }\n  ],\n  \"metadata\": {\n    \"source\": \"postman-kit\"\n  },\n  \"signers\": [\n    {\n      \"email\": \"{{signerEmail}}\",\n      \"name\": \"{{signerName}}\",\n      \"ref\": \"client\"\n    }\n  ],\n  \"title\": \"Postman kit: draft\"\n}"
+                }
+              ],
+              "mode": "formdata"
+            },
+            "description": "A draft: no send block, so nobody is invited yet.",
+            "header": [],
+            "method": "POST",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "envelopes"],
+              "raw": "{{baseUrl}}/api/v1/envelopes"
+            }
+          },
+          "response": []
+        },
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"sent\", () => pm.expect(pm.response.json().status).to.eql(\"sent\"));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "Send the draft",
+          "request": {
+            "body": {
+              "mode": "raw",
+              "options": { "raw": { "language": "json" } },
+              "raw": "{\n  \"expiresInDays\": 7,\n  \"permittedUseConfirmed\": true\n}"
+            },
+            "description": "Sends the draft. The signer is invited by (captured) email.",
+            "header": [],
+            "method": "POST",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "envelopes", "{{draftEnvelopeId}}", "send"],
+              "raw": "{{baseUrl}}/api/v1/envelopes/{{draftEnvelopeId}}/send"
+            }
+          },
+          "response": []
+        },
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"voided\", () => pm.expect(pm.response.json().status).to.eql(\"voided\"));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "Void it",
+          "request": {
+            "body": {
+              "mode": "raw",
+              "options": { "raw": { "language": "json" } },
+              "raw": "{\n  \"reason\": \"Testing void from the Postman kit\"\n}"
+            },
+            "description": "Voids it. The signing link stops working, and an envelope.voided webhook is queued.",
+            "header": [],
+            "method": "POST",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "envelopes", "{{draftEnvelopeId}}", "void"],
+              "raw": "{{baseUrl}}/api/v1/envelopes/{{draftEnvelopeId}}/void"
+            }
+          },
+          "response": []
+        },
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "Certificate of the voided envelope",
+          "request": {
+            "description": "A voided envelope has a certificate too, recording that it was voided.",
+            "header": [],
+            "method": "GET",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": [
+                "api",
+                "v1",
+                "envelopes",
+                "{{draftEnvelopeId}}",
+                "files",
+                "certificate"
+              ],
+              "raw": "{{baseUrl}}/api/v1/envelopes/{{draftEnvelopeId}}/files/certificate"
+            }
+          },
+          "response": []
+        },
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"409 wrong_state\", () => { pm.response.to.have.status(409); pm.expect(pm.response.json().error.code).to.eql(\"wrong_state\"); });"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "Void again (refused)",
+          "request": {
+            "body": {
+              "mode": "raw",
+              "options": { "raw": { "language": "json" } },
+              "raw": "{\n  \"reason\": \"Again\"\n}"
+            },
+            "description": "Voiding twice is refused: the envelope is no longer sent.",
+            "header": [],
+            "method": "POST",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "envelopes", "{{draftEnvelopeId}}", "void"],
+              "raw": "{{baseUrl}}/api/v1/envelopes/{{draftEnvelopeId}}/void"
+            }
+          },
+          "response": []
+        }
+      ],
+      "name": "5. Draft, send, void"
+    },
+    {
+      "item": [
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"401 unauthorized\", () => { pm.response.to.have.status(401); pm.expect(pm.response.json().error.code).to.eql(\"unauthorized\"); });"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "No key",
+          "request": {
+            "auth": { "type": "noauth" },
+            "description": "No key at all.",
+            "header": [],
+            "method": "GET",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "me"],
+              "raw": "{{baseUrl}}/api/v1/me"
+            }
+          },
+          "response": []
+        },
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"401\", () => pm.response.to.have.status(401));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "Unknown key",
+          "request": {
+            "auth": {
+              "bearer": [
+                {
+                  "key": "token",
+                  "type": "string",
+                  "value": "sdk_notARealKeyAtAll0000000000000000000000000"
+                }
+              ],
+              "type": "bearer"
+            },
+            "description": "A well-formed key that does not exist looks the same as no key.",
+            "header": [],
+            "method": "GET",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "me"],
+              "raw": "{{baseUrl}}/api/v1/me"
+            }
+          },
+          "response": []
+        },
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"400 invalid_request\", () => { pm.response.to.have.status(400); pm.expect(pm.response.json().error.code).to.eql(\"invalid_request\"); });"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "Send without permittedUseConfirmed",
+          "request": {
+            "body": {
+              "formdata": [
+                {
+                  "description": "The PDF. Postman resolves this path against its working directory (Settings, General): set that to the tools/postman folder of the repository, or pick the file again here.",
+                  "key": "file",
+                  "src": "sample.pdf",
+                  "type": "file"
+                },
+                {
+                  "key": "data",
+                  "type": "text",
+                  "value": "{\n  \"fields\": [\n    {\n      \"height\": 0.07,\n      \"page\": 1,\n      \"signer\": \"client\",\n      \"type\": \"signature\",\n      \"width\": 0.35,\n      \"x\": 0.1,\n      \"y\": 0.72\n    },\n    {\n      \"height\": 0.04,\n      \"page\": 1,\n      \"signer\": \"client\",\n      \"type\": \"date\",\n      \"width\": 0.25,\n      \"x\": 0.55,\n      \"y\": 0.75\n    }\n  ],\n  \"send\": {\n    \"expiresInDays\": 7\n  },\n  \"signers\": [\n    {\n      \"email\": \"{{signerEmail}}\",\n      \"name\": \"{{signerName}}\",\n      \"ref\": \"client\"\n    }\n  ],\n  \"title\": \"Missing the permitted-use confirmation\"\n}"
+                }
+              ],
+              "mode": "formdata"
+            },
+            "description": "Sending needs permittedUseConfirmed: true. Nothing is kept when a request is refused.",
+            "header": [],
+            "method": "POST",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "envelopes"],
+              "raw": "{{baseUrl}}/api/v1/envelopes"
+            }
+          },
+          "response": []
+        },
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"404 not_found\", () => pm.response.to.have.status(404));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "Unknown envelope",
+          "request": {
+            "description": "An envelope that does not exist, or is not this key's, is 404.",
+            "header": [],
+            "method": "GET",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": [
+                "api",
+                "v1",
+                "envelopes",
+                "00000000-0000-0000-0000-000000000000"
+              ],
+              "raw": "{{baseUrl}}/api/v1/envelopes/00000000-0000-0000-0000-000000000000"
+            }
+          },
+          "response": []
+        }
+      ],
+      "name": "6. Errors"
+    },
+    {
+      "item": [
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "List envelopes",
+          "request": {
+            "description": "Envelopes this key's administrator sent, newest first.",
+            "header": [],
+            "method": "GET",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "envelopes?limit=10"],
+              "raw": "{{baseUrl}}/api/v1/envelopes?limit=10"
+            }
+          },
+          "response": []
+        },
+        {
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "name": "OpenAPI description",
+          "request": {
+            "auth": { "type": "noauth" },
+            "description": "The OpenAPI 3.1 description of the API. Needs no key.",
+            "header": [],
+            "method": "GET",
+            "url": {
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "openapi.json"],
+              "raw": "{{baseUrl}}/api/v1/openapi.json"
+            }
+          },
+          "response": []
+        }
+      ],
+      "name": "7. Reference"
+    }
+  ],
+  "variable": [
+    { "key": "envelopeId", "value": "" },
+    { "key": "signerId", "value": "" },
+    { "key": "draftEnvelopeId", "value": "" },
+    { "key": "idempotencyKey", "value": "" }
+  ]
+}
